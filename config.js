@@ -1,0 +1,7 @@
+// Paste your Google OAuth "Web application" client ID here (see README.md, step 2).
+// It is not a secret. Leave it empty to run the app on the phone only, without Drive sync.
+export const CLIENT_ID = '';
+
+// Name of the encrypted data file kept in Google Drive.
+export const DATA_FILE = 'pcos-tracker-data.json';
+export const FOLDER_NAME = 'PCOS Tracker';
