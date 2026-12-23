@@ -193,6 +193,27 @@ export function predict(data, t = today()) {
   };
 }
 
+// Days the calendar marks as ovulation. 'ovc' = confirmed from a logged LH test, temperature or sign.
+// 'ov' = estimate. Finished cycles are estimated backwards from the next period (ovulation usually
+// comes 12 to 16 days before it), the current cycle uses the forward estimate from predict().
+export function ovulationMarks(data, t = today()) {
+  const entries = data.entries, marks = {};
+  const mark = (a, b, kind) => { for (let d = a; d <= b; d = addDays(d, 1)) if (marks[d] !== 'ovc') marks[d] = kind; };
+  const pred = predict(data, t);
+  for (const c of cycleList(entries, t)) {
+    const conf = ovulationDateFor(entries, c.start, c.current ? addDays(c.start, 70) : c.end);
+    if (conf) { mark(conf, conf, 'ovc'); continue; }
+    if (c.current) {
+      if (pred.lastStart === c.start && pred.ovulation) mark(pred.ovulation.window[0], pred.ovulation.window[1], 'ov');
+      continue;
+    }
+    const lo = addDays(c.next, -16), early = addDays(c.start, 7);
+    const from = lo < early ? early : lo, to = addDays(c.next, -12);
+    if (from <= to) mark(from, to, 'ov');
+  }
+  return marks;
+}
+
 export function cycleList(entries, t = today()) {
   const starts = periodStarts(entries);
   return starts.map((s, i) => ({

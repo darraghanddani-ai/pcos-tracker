@@ -74,7 +74,7 @@ export function calendarView(x) {
   const [Y, M] = month.split('-').map(Number);
   const first = `${month}-01`;
   const dowFirst = (L.fromISO(first).getDay() + 6) % 7; // Monday = 0
-  const dm = L.dayMap(d.entries), pred = L.predict(d, t);
+  const dm = L.dayMap(d.entries), pred = L.predict(d, t), om = L.ovulationMarks(d, t);
   const cells = [];
   for (let i = 0; i < 42; i++) {
     const iso = L.addDays(first, i - dowFirst);
@@ -90,7 +90,7 @@ export function calendarView(x) {
     if (iso.slice(0, 7) !== month) cls.push('out');
     if (m.flow >= 0) cls.push('per');
     if (future(iso) && pred.lastStart && inRange(iso, pred.nextStart)) cls.push('pp');
-    if (pred.lastStart && pred.ovulation && inRange(iso, pred.ovulation.window) && (future(iso) || pred.ovulation.confirmed)) cls.push(pred.ovulation.confirmed ? 'ovc' : 'ov');
+    if (om[iso]) cls.push(om[iso]);
     if (iso === t) cls.push('today');
     if (iso === sel) cls.push('sel');
     const aria = `${L.fmtLong(iso)}${m.flow >= 0 ? ', period' : ''}${m.pain != null ? ', pain ' + m.pain : ''}${m.visit ? ', hospital or appointment' : ''}`;
@@ -106,7 +106,7 @@ export function calendarView(x) {
     <button class="icon-btn plain" data-a="month" data-v="${next}" aria-label="Next month">${icon('next')}</button></div></div>
   <div class="scroll">
     <div><div class="cal" style="margin-bottom:4px">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((n) => `<span class="dow">${n}</span>`).join('')}</div><div class="cal">${grid}</div></div>
-    <div class="legend"><span><i style="background:var(--red-bg);border:1px solid #E8B5B9"></i>Period</span><span><i style="background:var(--plum-bg)"></i>Pain, peak of day</span><span><i style="background:var(--ink);width:8px;height:8px"></i>Hospital or appointment</span><span><i style="border:1.5px dashed var(--red)"></i>Expected period</span><span><i style="border:1.5px dashed var(--teal)"></i>Estimated ovulation</span></div>
+    <div class="legend"><span><i style="background:var(--red-bg);border:1px solid #E8B5B9"></i>Period</span><span><i style="background:var(--plum-bg)"></i>Pain, peak of day</span><span><i style="background:var(--ink);width:8px;height:8px"></i>Hospital or appointment</span><span><i style="border:1.5px dashed var(--red)"></i>Expected period</span><span><i style="border:1.5px dashed var(--teal)"></i>Estimated ovulation</span><span><i style="border:1.5px solid var(--teal);background:var(--teal-bg)"></i>Confirmed ovulation</span></div>
     <div class="card"><div class="row between"><h2 style="margin:0">${esc(L.fmtLong(sel))}</h2><span class="small" style="color:var(--plum);font-weight:600">${cd ? 'Cycle day ' + (L.diffDays(sel, cd) + 1) : ''}</span></div>
       <div class="list" style="margin-top:10px">${selEntries.length ? selEntries.map((e) => entryRow(e, d)).join('') : '<p class="muted" style="font-size:14px">Nothing logged on this day.</p>'}</div>
       <div class="chips" style="margin-top:12px">
