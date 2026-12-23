@@ -134,7 +134,7 @@ async function lockDigit(d) {
   if (ST.buf.length < 6) return render();
   const pin = ST.buf; ST.buf = '';
   const r = await A.tryPin(pin);
-  if (r.ok) { A.unlock(); ST.lockp = {}; ST.view = 'today'; ST.stack = []; }
+  if (r.ok) { A.unlock(); ST.lockp = {}; ST.view = 'today'; ST.stack = []; syncOnTap(); }
   else ST.lockp = { len: 0, bio: ST.bioOn, wait: r.wait, err: r.wait ? '' : `Wrong PIN. ${r.left} ${r.left === 1 ? 'try' : 'tries'} left before a short wait.` };
   render();
 }
@@ -174,6 +174,10 @@ function lockApp() {
   ST.lockp = { len: 0, bio: ST.bioOn };
   render();
   autoBio();
+}
+// After a tap-to-unlock, a Google sign-in is allowed if the saved sign-in has run out.
+function syncOnTap() {
+  if (S.drive.connected) sync(!D.hasToken()).catch(() => {});
 }
 async function autoBio() {
   if (!ST.bioOn || !A.A.locked) return;
@@ -304,7 +308,7 @@ app.addEventListener('click', async (ev) => {
     case 'digit': return onDigit(v);
     case 'del': ST.buf = ST.buf.slice(0, -1); if (ST.view === 'setup') ST.setup.len = ST.buf.length; else if (ST.modal) ST.modal.len = ST.buf.length; else ST.lockp.len = ST.buf.length; return render();
     case 'forgotpin': ST.setup = { step: 'resetpin' }; ST.view = 'setup'; ST.buf = ''; return render();
-    case 'bio': if (await A.tryBiometric()) { A.unlock(); ST.lockp = {}; render(); } return;
+    case 'bio': if (await A.tryBiometric()) { A.unlock(); ST.lockp = {}; render(); syncOnTap(); } return;
     case 'chpin': if (!requireEdit()) return; ST.setup = { step: 'pin' }; ST.stack.push('settings'); ST.view = 'setup'; ST.buf = ''; return render();
     case 'togglebio':
       if (ST.bioOn) { await A.disableBiometric(); ST.bioOn = false; }

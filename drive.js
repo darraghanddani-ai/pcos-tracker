@@ -24,10 +24,13 @@ function loadGIS() {
   return gisPromise;
 }
 
-// interactive=true shows Google's sign-in popup (must come from a tap). false tries silently.
+// interactive=true shows Google's sign-in popup (must come from a tap). false only uses a token already held.
 export async function signIn(interactive) {
   if (!CLIENT_ID) throw new Error('not-configured');
   if (hasToken()) return token;
+  // Background attempts must never open Google's window: on a phone it steals focus, and when it
+  // closes the app sees itself return and tries again, which loops. Only a tap may open it.
+  if (!interactive) throw new Error('needs-signin');
   if (!navigator.onLine) throw new Error('offline');
   await loadGIS();
   return new Promise((resolve, reject) => {
@@ -42,7 +45,7 @@ export async function signIn(interactive) {
       },
       error_callback: (e) => reject(new Error((e && e.type) || 'signin-failed')),
     });
-    tokenClient.requestAccessToken({ prompt: interactive ? '' : 'none' });
+    tokenClient.requestAccessToken({ prompt: '' });
   });
 }
 
