@@ -1,6 +1,8 @@
 // Shared UI helpers: escaping, icons, option lists, entry descriptions and the pain chart.
 import * as L from './logic.js';
 
+export const VERSION = '2.0';
+
 export const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -23,6 +25,7 @@ const I = {
   pill: '<rect x="3" y="9" width="18" height="6" rx="3" transform="rotate(-35 12 12)"/><path d="M9.5 8.5l6 6" />',
   hosp: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M12 8v8M8 12h8"/>',
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  heart: '<path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/>',
   finger: '<path d="M12 4a6 6 0 0 0-6 6v3M12 8a2 2 0 0 0-2 2v7M16 10v3a8 8 0 0 1-2 5M18 12a6 6 0 0 0-1-4M9 20c1-2 1-4 1-6"/>',
 };
 export const icon = (n, s = 22) =>
@@ -36,6 +39,7 @@ export const EXTRAS = [['nausea', 'Nausea'], ['vomiting', 'Vomiting'], ['fever',
 export const LEVELS = [['spotting', 'Spotting'], ['light', 'Light'], ['medium', 'Medium'], ['heavy', 'Heavy'], ['veryheavy', 'Very heavy']];
 export const CLOTS = [['none', 'None'], ['small', 'Small'], ['large', 'Large']];
 export const COLORS = [['brightred', 'Bright red', '#E0443E'], ['darkred', 'Dark red', '#7A1F2B'], ['brown', 'Brown', '#8A5A3C'], ['pink', 'Pink', '#F2B6C0'], ['dark', 'Black or grey', '#4A4448']];
+export const PROTECTION = [['protected', 'Protected'], ['unprotected', 'Unprotected']];
 export const OV_KINDS = [['lh', 'Positive LH test'], ['temp', 'Temperature rise'], ['mucus', 'Egg-white mucus'], ['other', 'Other sign']];
 export const VISIT_KINDS = [['A&E', 'A&E'], ['GP', 'GP'], ['Specialist', 'Specialist'], ['Scan or test', 'Scan or test'], ['Other', 'Other']];
 export const HIST_KINDS = [['Diagnosis', 'Diagnosis'], ['Test or scan', 'Test or scan'], ['Procedure', 'Procedure'], ['Other', 'Other']];
@@ -66,6 +70,8 @@ export function describe(e, data) {
       return { badge: sym && sym.kind === 'yesno' ? icon('list', 18) : esc(String(e.value ?? '')), kind: 'sym', title: sym ? sym.name : 'Symptom', sub: sub([sym && sym.kind === 'yesno' ? (e.value ? 'Yes' : 'No') : '', e.notes]) };
     case 'ovulation':
       return { badge: icon('pulse', 20), kind: 'ov', title: 'Ovulation sign: ' + label(OV_KINDS, e.kind), sub: e.notes || '' };
+    case 'intercourse':
+      return { badge: icon('heart', 20), kind: 'ic', title: `Intercourse, ${e.protection === 'unprotected' ? 'unprotected' : e.protection === 'protected' ? 'protected' : 'not stated'}`, sub: e.notes || '' };
     case 'med':
       return { badge: icon('pill', 20), kind: 'med', title: `${e.name || 'Medication'} ${e.dose || ''}`.trim(), sub: sub([e.freq, e.reason, e.stop ? 'stopped ' + L.fmtFull(e.stop) : e.date ? 'since ' + L.fmtFull(e.date) : '']) };
     case 'visit':

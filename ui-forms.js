@@ -1,6 +1,6 @@
 // Entry forms. Each form edits a draft object held in app.js.
 import * as L from './logic.js';
-import { esc, icon, chips, hdrBack, SIDES, AREAS, FEELS, WORSE, EXTRAS, LEVELS, CLOTS, COLORS, OV_KINDS, VISIT_KINDS, HIST_KINDS } from './ui-core.js';
+import { esc, icon, chips, hdrBack, SIDES, AREAS, FEELS, WORSE, EXTRAS, LEVELS, CLOTS, COLORS, OV_KINDS, PROTECTION, VISIT_KINDS, HIST_KINDS } from './ui-core.js';
 
 const field = (lbl, name, v, type = 'text', ph = '') =>
   `<div><label class="label" for="f-${name}">${lbl}</label><input class="field" id="f-${name}" type="${type}" data-in="${name}" value="${esc(v ?? '')}" placeholder="${esc(ph)}" ${type === 'text' ? 'autocomplete="off"' : ''}></div>`;
@@ -12,7 +12,7 @@ const dtRow = (f) =>
   `<div class="grid2"><div><label class="label" for="f-date">Date</label><input class="field" id="f-date" type="date" data-in="date" value="${esc(f.date)}" max="${L.addDays(L.today(), 1)}"></div>
    <div><label class="label" for="f-time">Time</label><input class="field" id="f-time" type="time" data-in="time" value="${esc(f.time || '')}"></div></div>`;
 
-const TITLES = { pain: 'pain episode', flow: 'flow', symptom: 'symptom', ovulation: 'ovulation sign', med: 'medication', visit: 'hospital or appointment', history: 'history item', note: 'note' };
+const TITLES = { pain: 'pain episode', flow: 'flow', symptom: 'symptom', ovulation: 'ovulation sign', intercourse: 'intercourse', med: 'medication', visit: 'hospital or appointment', history: 'history item', note: 'note' };
 
 export function alertsHtml(type, f) {
   if (type === 'pain') {
@@ -71,7 +71,11 @@ export function formView(x) {
       <button type="button" class="btn sec small" data-a="addsym">Add symptom</button></div>
     ${area('Notes', 'notes', f.notes, 'Optional')}`;
   } else if (type === 'ovulation') {
-    body = `${dtRow(f)}${group('Sign', chips('kind', OV_KINDS, f.kind))}${area('Notes', 'notes', f.notes, 'For example test brand or temperature reading')}`;
+    body = `${dtRow(f)}${group('Sign', chips('kind', OV_KINDS, f.kind))}${area('Notes', 'notes', f.notes, 'For example test brand or temperature reading')}
+    <p class="small muted" style="line-height:1.5">A positive LH test or a temperature rise confirms ovulation on the calendar. Egg-white mucus and other signs are saved as notes only.</p>`;
+  } else if (type === 'intercourse') {
+    body = `${dtRow(f)}${group('Protection', chips('protection', PROTECTION, f.protection))}${area('Notes', 'notes', f.notes, 'Optional')}
+    <p class="small muted" style="line-height:1.5">Only shown in doctor reports and the CSV if you turn that on in Settings.</p>`;
   } else if (type === 'med') {
     body = `${field('Medication or supplement', 'name', f.name, 'text', 'For example Metformin')}
     ${field('Dose', 'dose', f.dose, 'text', 'For example 500 mg')}${field('How often', 'freq', f.freq, 'text', 'For example twice a day with food')}
@@ -106,6 +110,7 @@ export const blankDraft = (type, date) => {
     case 'flow': return { ...base, level: 'medium', clots: 'none', color: '', products: 0, soaked: false, faint: false, between: false, notes: '' };
     case 'symptom': return { ...base, time: L.nowTime(), symptomId: '', value: 5, notes: '' };
     case 'ovulation': return { ...base, kind: 'lh', notes: '' };
+    case 'intercourse': return { ...base, time: L.nowTime(), protection: '', notes: '' };
     case 'med': return { ...base, name: '', dose: '', freq: '', reason: '', prescriber: '', stop: '', notes: '' };
     case 'visit': return { ...base, time: L.nowTime(), kind: 'A&E', place: '', reason: '', notes: '' };
     case 'history': return { date: '', kind: 'Diagnosis', title: '', notes: '' };
@@ -120,6 +125,7 @@ export function validate(type, f) {
   if (type === 'history' && !String(f.title || '').trim()) return 'Enter a title';
   if (type === 'note' && !String(f.text || '').trim()) return 'Write a note';
   if (type === 'symptom' && !f.symptomId) return 'Choose a symptom first';
+  if (type === 'intercourse' && !['protected', 'unprotected'].includes(f.protection)) return 'Choose protected or unprotected';
   if (type === 'pain' && f.date > L.addDays(L.today(), 1)) return 'Date is in the future';
   return null;
 }
@@ -130,7 +136,7 @@ export function cleanDraft(type, f) {
   if (type === 'med') o.date = o.date || L.today();
   if (type === 'history') o.date = o.date || '';
   if (type === 'pain') o.intensity = Number(o.intensity) || 0;
-  if (type === 'flow') o.products = Number(o.products) || 0;
+  if (type === 'flow') { o.products = Number(o.products) || 0; o.auto = false; } // a day she has edited is no longer an untouched block day
   if (type === 'symptom') o.value = Number(o.value) || 0;
   return o;
 }

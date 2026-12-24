@@ -15,7 +15,11 @@ function roleBar(x) {
 // ---------------- Today ----------------
 export function todayView(x) {
   const d = x.data, t = L.today(), p = L.predict(d, t);
-  const todays = L.live(d.entries).filter((e) => e.date === t && ['pain', 'flow', 'symptom', 'ovulation'].includes(e.type)).sort(sortT);
+  const todays = L.live(d.entries).filter((e) => e.date === t && ['pain', 'flow', 'symptom', 'ovulation', 'intercourse'].includes(e.type)).sort(sortT);
+  const ob = L.openBlock(d.entries, t);
+  const blockPrompt = ob ? `<div class="card" style="border:1.5px solid var(--red)"><div style="font-weight:600">Has your period finished?</div>
+    <p class="small muted" style="margin:6px 0 12px;line-height:1.5">${ob.run.end === t ? 'The period you added ends today.' : 'The period you added ended on ' + esc(L.fmtDate(ob.run.end)) + '.'} Tap a day in the Calendar to change when it ended.</p>
+    <div class="grid2"><button class="btn small" data-a="blockdone">Yes, it has ended</button><button class="btn small sec" data-a="blockmore">No, add a day</button></div></div>` : '';
   let cycle;
   if (!p.lastStart) {
     cycle = `<div class="card"><div class="label">CYCLE</div><p style="font-size:15px;line-height:1.5">Log the first day of a period to start predictions. Until then the app uses a typical range of ${p.min} to ${p.max} days.</p>
@@ -53,6 +57,7 @@ export function todayView(x) {
     <div class="row">${syncPill(x.sync)}<button class="icon-btn" data-a="go" data-v="settings" aria-label="Settings">${icon('gear')}</button><button class="icon-btn" data-a="lock" aria-label="Lock app">${icon('lock')}</button></div></div>
   <div class="scroll">
     ${roleBar(x)}
+    ${blockPrompt}
     ${cycle}
     <div class="grid2">
       <button class="tile" data-a="new" data-t="pain"><span class="ti plum">${icon('pulse')}</span><span><b>Log pain</b><span class="s">0 to 10, side, type</span></span></button>
@@ -60,7 +65,7 @@ export function todayView(x) {
       <button class="tile" data-a="new" data-t="symptom"><span class="ti teal">${icon('list')}</span><span><b>Symptoms</b><span class="s">Her own list</span></span></button>
       <button class="tile" data-a="go" data-v="health"><span class="ti plum">${icon('plusbox')}</span><span><b>Meds and notes</b><span class="s">Medication, A&amp;E</span></span></button>
     </div>
-    <button class="btn sec small" data-a="new" data-t="ovulation">Log ovulation test or sign</button>
+    <div class="grid2"><button class="btn sec small" data-a="new" data-t="ovulation">Ovulation test or sign</button><button class="btn sec small" data-a="new" data-t="intercourse">Intercourse</button></div>
     <div><div class="row between" style="margin-bottom:8px"><h2 style="font-size:16px">Logged today</h2><span class="small muted">${todays.length} ${todays.length === 1 ? 'entry' : 'entries'}</span></div>
       <div class="list">${todays.length ? todays.map((e) => entryRow(e, d)).join('') : '<p class="muted" style="font-size:14px">Nothing logged yet today.</p>'}</div></div>
     <button class="btn red" data-a="go" data-v="reports" style="background:var(--red-bg);color:var(--red);border:1.5px solid var(--red);justify-content:flex-start;font-size:14px;min-height:52px">${icon('alert')}<span class="grow" style="text-align:left">Emergency summary</span>${icon('next', 20)}</button>
@@ -68,55 +73,110 @@ export function todayView(x) {
 }
 
 // ---------------- Calendar ----------------
+const mAdd = (ym, n) => {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(y, m - 1 + n, 1);
+  return `${d.getFullYear()}-${L.pad(d.getMonth() + 1)}`;
+};
+const FERT_TEXT = {
+  peakc: 'Confirmed ovulation day', fertc: 'Fertile window around confirmed ovulation',
+  peak: 'Estimated most likely ovulation day', fert: 'Estimated fertile window',
+};
+
+let calMemo = { sig: '', v: null };
+function calendarParts(d, t, pred) {
+  let mx = 0, n = 0;
+  for (const e of Object.values(d.entries)) { n++; if ((e.updatedAt || 0) > mx) mx = e.updatedAt || 0; }
+  const sig = `${n}|${mx}|${t}|${d.settings.updatedAt || 0}`;
+  if (calMemo.sig === sig) return calMemo.v;
+  const dm = L.dayMap(d.entries, t, true), fm = L.fertileMarks(d, t);
+  const cur = t.slice(0, 7);
+  const dates = L.live(d.entries).filter((e) => e.date && e.type !== 'med' && e.type !== 'history').map((e) => e.date).sort();
+  let first = mAdd(cur, -2);
+  if (dates.length && dates[0].slice(0, 7) < first) first = dates[0].slice(0, 7);
+  if (first < mAdd(cur, -36)) first = mAdd(cur, -36);
+  let last = mAdd(cur, 3);
+  if (pred.lastStart && mAdd(pred.nextStart[1].slice(0, 7), 1) > last) last = mAdd(pred.nextStart[1].slice(0, 7), 1);
+  if (last > mAdd(cur, 6)) last = mAdd(cur, 6);
+  const inRange = (iso, r) => r && iso >= r[0] && iso <= r[1];
+  const months = [];
+  for (let ym = first; ym <= last; ym = mAdd(ym, 1)) {
+    const [Y, M] = ym.split('-').map(Number);
+    const firstDay = `${ym}-01`, lead = (L.fromISO(firstDay).getDay() + 6) % 7, n2 = new Date(Y, M, 0).getDate();
+    const cells = Array.from({ length: lead }, () => '<span></span>');
+    for (let i = 1; i <= n2; i++) {
+      const iso = `${ym}-${L.pad(i)}`, m = dm[iso] || {};
+      const c = ['d'];
+      if (m.flow >= 0) c.push('per');
+      else if (m.plan) c.push('plan');
+      else if (iso > t && pred.lastStart && inRange(iso, pred.nextStart)) c.push('pp');
+      if (fm[iso]) c.push(fm[iso]);
+      if (iso === t) c.push('today');
+      const aria = [L.fmtLong(iso), m.flow >= 0 ? 'period' : m.plan ? 'planned period day' : c.includes('pp') ? 'expected period' : '',
+        fm[iso] ? FERT_TEXT[fm[iso]] : '', m.pain != null ? 'pain ' + m.pain : '', m.visit ? 'hospital or appointment' : ''].filter(Boolean).join(', ');
+      const mk = (m.pain != null ? `<i class="pd ${m.pain >= 7 ? 'hi' : ''}"></i>` : '') + (m.visit ? '<i class="vd"></i>' : '');
+      cells.push(`<button class="${c.join(' ')}" data-a="seldate" data-v="${iso}" aria-pressed="false" aria-label="${esc(aria)}"${iso === t ? ' aria-current="date"' : ''}><span class="n">${i}</span>${mk ? `<span class="mk">${mk}</span>` : ''}</button>`);
+    }
+    const name = new Date(Y, M - 1, 1).toLocaleDateString('en-IE', { month: 'long', year: 'numeric' });
+    months.push(`<section class="mon" data-m="${ym}"${ym === cur ? ' data-cur="1"' : ''}><h3>${esc(name)}</h3><div class="mgrid">${cells.join('')}</div></section>`);
+  }
+  calMemo = { sig, v: { dm, fm, html: months.join('') } };
+  return calMemo.v;
+}
+
 export function calendarView(x) {
   const d = x.data, t = L.today();
-  const month = x.p.month || t.slice(0, 7);
-  const [Y, M] = month.split('-').map(Number);
-  const first = `${month}-01`;
-  const dowFirst = (L.fromISO(first).getDay() + 6) % 7; // Monday = 0
-  const dm = L.dayMap(d.entries), pred = L.predict(d, t), om = L.ovulationMarks(d, t);
-  const cells = [];
-  for (let i = 0; i < 42; i++) {
-    const iso = L.addDays(first, i - dowFirst);
-    if (i >= 35 && iso.slice(0, 7) !== month) break;
-    cells.push(iso);
-  }
-  const inRange = (iso, r) => r && iso >= r[0] && iso <= r[1];
-  const future = (iso) => iso > t;
-  const sel = x.p.sel || t;
-  const grid = cells.map((iso) => {
-    const m = dm[iso] || {};
-    const cls = ['day'];
-    if (iso.slice(0, 7) !== month) cls.push('out');
-    if (m.flow >= 0) cls.push('per');
-    if (future(iso) && pred.lastStart && inRange(iso, pred.nextStart)) cls.push('pp');
-    if (om[iso]) cls.push(om[iso]);
-    if (iso === t) cls.push('today');
-    if (iso === sel) cls.push('sel');
-    const aria = `${L.fmtLong(iso)}${m.flow >= 0 ? ', period' : ''}${m.pain != null ? ', pain ' + m.pain : ''}${m.visit ? ', hospital or appointment' : ''}`;
-    return `<button class="${cls.join(' ')}" data-a="seldate" data-v="${iso}" aria-label="${esc(aria)}">${Number(iso.slice(8))}${m.pain != null ? `<span class="pn ${m.pain >= 7 ? 'hi' : ''}">${m.pain}</span>` : ''}${m.visit ? '<span class="vt"></span>' : ''}</button>`;
-  }).join('');
-  const selEntries = L.live(d.entries).filter((e) => e.date === sel && e.type !== 'med' && e.type !== 'history').sort(sortT);
+  const cal = x.p, sel = cal.sel || null;
+  const pred = L.predict(d, t);
+  const { dm, fm, html } = calendarParts(d, t, pred);
+  const fertLine = pred.lastStart
+    ? (pred.ovulation.confirmed
+      ? `<span>Ovulation around <b>${esc(L.fmtDate(pred.ovulation.date))}</b> (confirmed)</span>`
+      : `<span>Fertile window (estimate) <b>${esc(L.fmtRange(pred.ovulation.window[0], pred.ovulation.window[1]))}</b></span>`)
+    : '';
+  const sum = pred.lastStart ? `<div class="calsum"><span>Next period likely <b>${esc(L.fmtRange(pred.nextStart[0], pred.nextStart[1]))}</b></span>${fertLine}</div>` : '';
+  const key = cal.key ? `<div class="legend calkey">
+    <span><i class="k per"></i>Period</span><span><i class="k pp"></i>Expected period</span><span><i class="k plan"></i>Planned period day</span>
+    <span><i class="k fert">12</i>Fertile window (estimate)</span><span><i class="k peak"></i>Likely ovulation day</span><span><i class="k peakc"></i>Confirmed ovulation</span>
+    <span><i class="k dot pd"></i>Pain</span><span><i class="k dot vd"></i>Hospital or appointment</span>
+    <span style="flex-basis:100%">Fertile days are estimates only. They are not a safe way to avoid pregnancy.</span></div>` : '';
+  return `<div class="hdr"><h1>Calendar</h1><div class="row"><button class="chip" aria-pressed="${!!cal.key}" data-a="calkey" style="min-height:40px">Key</button><button class="chip" data-a="caltoday" style="min-height:40px">Today</button></div></div>
+  ${sum}
+  <div class="caldow" aria-hidden="true">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((n) => `<span>${n}</span>`).join('')}</div>${key}
+  <div class="scroll calscroll">${html}</div>
+  ${sel ? daySheet(x, sel, dm, fm, t) : ''}${tabs('calendar')}`;
+}
+
+function daySheet(x, sel, dm, fm, t) {
+  const d = x.data, m = dm[sel] || {};
+  const entries = L.live(d.entries).filter((e) => e.date === sel && e.type !== 'med' && e.type !== 'history').sort(sortT);
   const cd = L.periodStarts(d.entries).filter((s) => s <= sel).pop();
-  const monthName = new Date(Y, M - 1, 1).toLocaleDateString('en-IE', { month: 'long', year: 'numeric' });
-  const prev = M === 1 ? `${Y - 1}-12` : `${Y}-${L.pad(M - 1)}`, next = M === 12 ? `${Y + 1}-01` : `${Y}-${L.pad(M + 1)}`;
-  return `<div class="hdr"><h1>Calendar</h1><div class="row" style="gap:2px">
-    <button class="icon-btn plain" data-a="month" data-v="${prev}" aria-label="Previous month">${icon('back')}</button>
-    <span style="font-weight:600;font-size:15px;min-width:110px;text-align:center">${esc(monthName)}</span>
-    <button class="icon-btn plain" data-a="month" data-v="${next}" aria-label="Next month">${icon('next')}</button></div></div>
-  <div class="scroll">
-    <div><div class="cal" style="margin-bottom:4px">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((n) => `<span class="dow">${n}</span>`).join('')}</div><div class="cal">${grid}</div></div>
-    <div class="legend"><span><i style="background:var(--red-bg);border:1px solid #E8B5B9"></i>Period</span><span><i style="background:var(--plum-bg)"></i>Pain, peak of day</span><span><i style="background:var(--ink);width:8px;height:8px"></i>Hospital or appointment</span><span><i style="border:1.5px dashed var(--red)"></i>Expected period</span><span><i style="border:1.5px dashed var(--teal)"></i>Estimated ovulation</span><span><i style="border:1.5px solid var(--teal);background:var(--teal-bg)"></i>Confirmed ovulation</span></div>
-    <div class="card"><div class="row between"><h2 style="margin:0">${esc(L.fmtLong(sel))}</h2><span class="small" style="color:var(--plum);font-weight:600">${cd ? 'Cycle day ' + (L.diffDays(sel, cd) + 1) : ''}</span></div>
-      <div class="list" style="margin-top:10px">${selEntries.length ? selEntries.map((e) => entryRow(e, d)).join('') : '<p class="muted" style="font-size:14px">Nothing logged on this day.</p>'}</div>
-      <div class="chips" style="margin-top:12px">
-        <button class="chip" data-a="new" data-t="pain" data-date="${sel}">+ Pain</button><button class="chip" data-a="new" data-t="flow" data-date="${sel}">+ Flow</button>
-        <button class="chip" data-a="new" data-t="symptom" data-date="${sel}">+ Symptom</button><button class="chip" data-a="new" data-t="visit" data-date="${sel}">+ Visit</button><button class="chip" data-a="new" data-t="note" data-date="${sel}">+ Note</button></div></div>
-    ${pred.lastStart ? `<div class="card"><h2>Coming up</h2>
-      <div class="kv"><span>Ovulation ${pred.ovulation.confirmed ? '' : '(estimated)'}</span><span>${esc(L.fmtRange(pred.ovulation.window[0], pred.ovulation.window[1]))}</span></div>
-      <div class="kv" style="margin-top:8px"><span>Next period likely</span><span>${esc(L.fmtRange(pred.nextStart[0], pred.nextStart[1]))}</span></div>
-      <p class="small muted" style="margin-top:10px">Estimates only. They tighten as more cycles and ovulation signs are logged.</p></div>` : ''}
-  </div>${tabs('calendar')}`;
+  const run = L.periodRun(d.entries, sel, t);
+  const acts = [];
+  const act = (a, label, cls = 'sec') => acts.push(`<button class="btn small ${cls}" data-a="${a}" data-v="${sel}">${label}</button>`);
+  if (run) {
+    const open = L.flowEntriesBetween(d.entries, run.start, run.end).some((e) => e.blockOpen);
+    if (sel < run.end) act('blockend', 'Period ended on this day');
+    else if (open) act('blockend', 'Period ends on this day');
+  } else {
+    const prev = L.runBefore(d.entries, sel, L.EXTEND_GAP, t);
+    if (prev) {
+      const n = L.diffDays(sel, prev.end);
+      act('blockextend', `Period continued to this day (${n} more ${n === 1 ? 'day' : 'days'})`);
+    }
+    if (sel <= t) act('blockstart', `Start period here, ${L.blockLength(d.entries, t)} days`, prev ? 'sec' : '');
+  }
+  const note = m.plan ? '<p class="small muted">Planned period day. It counts as logged once the day arrives.</p>' : '';
+  const fert = fm[sel] ? `<p class="small" style="color:var(--teal);font-weight:600">${esc(FERT_TEXT[fm[sel]])}. An estimate only.</p>` : '';
+  const chipBtn = (type, label) => `<button class="chip" data-a="new" data-t="${type}" data-date="${sel}">+ ${label}</button>`;
+  return `<div class="daysheet" role="region" aria-label="${esc(L.fmtLong(sel))}">
+    <div class="row between"><div><b style="font-size:17px">${esc(L.fmtLong(sel))}</b>${cd ? `<span class="small" style="color:var(--plum);font-weight:600;margin-left:10px">Cycle day ${L.diffDays(sel, cd) + 1}</span>` : ''}</div>
+      <button class="icon-btn plain" data-a="selclose" aria-label="Close day details">${icon('back', 22).replace('M15 6l-6 6 6 6', 'M6 6l12 12M18 6L6 18')}</button></div>
+    ${fert}${note}
+    ${acts.length ? `<div class="list">${acts.join('')}</div>` : ''}
+    <div class="list">${entries.length ? entries.map((e) => entryRow(e, d)).join('') : '<p class="muted" style="font-size:14px">Nothing logged on this day.</p>'}</div>
+    <div class="chips">${chipBtn('pain', 'Pain')}${chipBtn('flow', 'Flow')}${chipBtn('symptom', 'Symptom')}${chipBtn('visit', 'Visit')}${chipBtn('intercourse', 'Intercourse')}${chipBtn('ovulation', 'Ovulation sign')}${chipBtn('note', 'Note')}</div>
+  </div>`;
 }
 
 // ---------------- Patterns ----------------
@@ -223,13 +283,13 @@ export function reportView(x) {
   const meds = L.currentMeds(d.entries, t), past = L.pastMeds(d.entries, t);
   const hist = L.live(d.entries).filter((e) => e.type === 'history').sort((a, b) => (a.date || '').localeCompare(b.date || ''));
   const cycles = L.cycleList(d.entries, t).filter((c) => c.start >= L.addDays(from, -45));
-  const rows = L.live(d.entries).filter((e) => ['pain', 'flow', 'symptom', 'ovulation', 'visit', 'note'].includes(e.type) && e.date >= from && e.date <= t)
+  const rows = L.live(d.entries).filter((e) => ['pain', 'flow', 'symptom', 'ovulation', 'visit', 'note', ...(s.reportIntercourse ? ['intercourse'] : [])].includes(e.type) && e.date >= from && e.date <= t)
     .sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
   return `<div class="hdr back noprint"><button class="icon-btn plain" data-a="back" aria-label="Back">${icon('back', 24)}</button><h1>Report</h1></div>
   <div class="scroll report">
     <div class="row noprint wrap"><button class="btn small" style="width:auto" data-a="print">${icon('print', 20)}Print or save as PDF</button><button class="btn small sec" style="width:auto" data-a="share">${icon('share', 20)}Share summary</button></div>
     <div><h1>${esc(s.name || 'PCOS report')}${s.dob ? ' <span class="muted" style="font-size:14px;font-weight:400">born ' + esc(s.dob) + '</span>' : ''}</h1>
-      <p class="muted" style="font-size:13px;margin-top:4px">Covers ${esc(L.fmtFull(from))} to ${esc(L.fmtFull(t))}. Created ${esc(L.fmtFull(t))}. Recorded by the patient in a personal tracking app. Predictions are estimates, not medical advice.</p></div>
+      <p class="muted" style="font-size:13px;margin-top:4px">Covers ${esc(L.fmtFull(from))} to ${esc(L.fmtFull(t))}. Created ${esc(L.fmtFull(t))}. Recorded by the patient in a personal tracking app. Predictions are estimates, not medical advice.${s.reportIntercourse ? ' Intercourse entries are included.' : ''}</p></div>
     <div class="card"><div class="kv"><span>Diagnosis</span><span>PCOS</span></div><div class="kv" style="margin-top:6px"><span>Allergies</span><span>${esc(s.allergies || 'Not recorded')}</span></div>
       ${p.lastStart ? `<div class="kv" style="margin-top:6px"><span>Last period started</span><span>${esc(L.fmtFull(p.lastStart))} (cycle day ${p.cycleDay})</span></div><div class="kv" style="margin-top:6px"><span>Usual cycle length</span><span>${p.min} to ${p.max} days</span></div>` : ''}
       ${s.emergencyContact ? `<div class="kv" style="margin-top:6px"><span>Emergency contact</span><span>${esc(s.emergencyContact)}</span></div>` : ''}</div>

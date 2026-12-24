@@ -1,6 +1,6 @@
 // Settings, first-time setup, lock screen and dialogs.
 import * as L from './logic.js';
-import { esc, icon, hdrBack, SUGGESTED_SYMPTOMS } from './ui-core.js';
+import { esc, icon, hdrBack, SUGGESTED_SYMPTOMS, VERSION } from './ui-core.js';
 
 const dots = (n) => `<div class="pinrow" aria-label="${n} of 6 digits entered">${[0, 1, 2, 3, 4, 5].map((i) => `<i class="${i < n ? 'f' : ''}"></i>`).join('')}</div>`;
 export const pad = (hasBio) => `<div class="pad" role="group" aria-label="PIN keypad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button data-a="digit" data-v="${n}" aria-label="${n}">${n}</button>`).join('')}
@@ -95,9 +95,13 @@ export function settingsView(x) {
       ${x.bioAvail ? `<button class="btn sec small" data-a="togglebio">${x.bioOn ? 'Turn off fingerprint' : 'Turn on fingerprint'}</button>` : ''}
       <button class="btn sec small" data-a="lock">Lock now</button></div>
       <p class="small muted" style="margin-top:10px;line-height:1.5">This phone is set up as <b>${x.role === 'owner' ? 'the main phone (full access)' : 'a view-only phone'}</b>. The app locks after a minute away. Everything is encrypted with the passphrase before it is stored or uploaded.</p></div>
+    <div class="card"><h2>Doctor reports</h2>
+      <label class="check"><input type="checkbox" data-set="reportIntercourse" ${s.reportIntercourse ? 'checked' : ''} ${dis}>Include intercourse entries in reports and CSV</label>
+      <p class="small muted" style="margin-top:10px;line-height:1.5">Off by default. The backup file always includes everything.</p></div>
     <div class="card"><h2>Backup and export</h2><div class="list">
       <button class="btn sec small" data-a="csv">Download CSV</button><button class="btn sec small" data-a="exportjson">Download backup file</button>
       <label class="btn sec small" style="cursor:pointer" ${own ? '' : 'aria-disabled="true"'}>Import backup file<input type="file" accept=".json,application/json" data-a="import" hidden ${dis}></label></div>
       <p class="small muted" style="margin-top:10px;line-height:1.5">The backup file is readable by anyone who has it. Keep it somewhere safe.</p></div>
+    <p class="small muted" style="text-align:center">PCOS Tracker version ${VERSION}</p>
   </div>`;
 }

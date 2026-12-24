@@ -1,6 +1,6 @@
 // Offline support: the app shell is cached so the app opens with no signal.
 // Data never goes through here. Google requests are left alone.
-const CACHE = 'pcos-tracker-v1';
+const CACHE = 'pcos-tracker-v3';
 const SHELL = [
   './', 'index.html', 'styles.css', 'app.js', 'logic.js', 'vault.js', 'store.js', 'drive.js', 'auth.js', 'config.js',
   'ui-core.js', 'ui-main.js', 'ui-forms.js', 'ui-misc.js', 'manifest.webmanifest',
@@ -22,7 +22,7 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
   // network first so updates arrive, falling back to the cache when offline
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: 'no-cache' })
       .then((res) => {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(e.request, copy));

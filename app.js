@@ -1,7 +1,7 @@
 // App controller: routing, events, setup, lock and forms.
 import * as L from './logic.js';
 import * as V from './vault.js';
-import { S, init, onChange, saveEntry, deleteEntry, saveSettings, importData, createNew, joinWith, connectDrive, disconnectDrive, fetchRemoteHeader, sync, kvSet } from './store.js';
+import { S, init, onChange, saveEntry, saveEntries, deleteEntry, deleteEntries, saveSettings, importData, createNew, joinWith, connectDrive, disconnectDrive, fetchRemoteHeader, sync, kvSet } from './store.js';
 import * as A from './auth.js';
 import * as D from './drive.js';
 import { esc, describe } from './ui-core.js';
@@ -36,6 +36,7 @@ function modalDetail() {
 function render() {
   const sc = app.querySelector('.scroll');
   const top = sc ? sc.scrollTop : 0;
+  if (ST.lastView === 'calendar' && sc) ST.calTop = top;
   const x = ctx();
   let html = '';
   if (ST.view === 'boot') html = '<div class="center"><p class="muted">Loading</p></div>';
@@ -60,6 +61,20 @@ function render() {
   app.innerHTML = html;
   const sc2 = app.querySelector('.scroll');
   if (sc2 && ST.lastView === ST.view) sc2.scrollTop = top;
+  if (ST.view === 'calendar' && sc2) {
+    if (ST.lastView === 'form' && ST.calTop != null && !ST.calJump) sc2.scrollTop = ST.calTop; // back from a form: same place
+    else if (ST.lastView !== 'calendar' || ST.calJump) {
+      const m = sc2.querySelector('.mon[data-cur="1"]');
+      if (m) sc2.scrollTop += m.getBoundingClientRect().top - sc2.getBoundingClientRect().top - 2;
+    }
+    ST.calJump = false;
+    const selEl = ST.vp.calendar.sel && sc2.querySelector(`.d[data-v="${ST.vp.calendar.sel}"]`);
+    if (selEl) {
+      selEl.classList.add('sel'); selEl.setAttribute('aria-pressed', 'true');
+      if (ST.selScroll) selEl.scrollIntoView({ block: 'center' });
+    }
+    ST.selScroll = false;
+  }
   ST.lastView = ST.view;
 }
 
@@ -121,6 +136,70 @@ async function submitForm() {
   if (type === 'pain' && L.painAlert(draft)) { toast('Saved. Severe pain can need urgent care.'); return; }
   toast('Saved');
 }
+
+// ---------- period blocks ----------
+const flowDay = (q, blockId) => ({
+  id: `blk-${q.date}`, type: 'flow', date: q.date, level: q.level, clots: 'none', color: '', products: 0,
+  soaked: false, faint: false, between: false, notes: '', planned: q.planned, auto: true, blockId, blockOpen: true,
+});
+let blockBusy = false;
+const guarded = (fn) => async (...a) => { if (blockBusy) return; blockBusy = true; try { await fn(...a); } finally { blockBusy = false; } };
+const blockStart = guarded(async (date) => {
+  if (!requireEdit(() => blockStart(date))) return;
+  const t = L.today();
+  if (date > t) return toast('A period can only start today or earlier');
+  const days = L.planBlock(S.data.entries, date, L.blockLength(S.data.entries, t), t);
+  if (!days.length) return;
+  const blockId = uid();
+  await saveEntries(days.map((q) => flowDay(q, blockId)));
+  if (!L.periodStarts(S.data.entries, t).includes(date)) {
+    toast('Saved. This is less than 15 days after the last period started, so it counts as part of that cycle.');
+    return;
+  }
+  toast(`Period added for ${days.length} days. Tap a day to change when it ended.`);
+});
+const blockExtend = guarded(async (date) => {
+  if (!requireEdit(() => blockExtend(date))) return;
+  const t = L.today();
+  const run = L.runBefore(S.data.entries, date, L.EXTEND_GAP, t);
+  if (!run) return;
+  const days = L.planExtend(S.data.entries, run.end, date, t);
+  if (!days.length) return;
+  const last = L.flowEntriesBetween(S.data.entries, run.end, run.end)[0];
+  await saveEntries(days.map((q) => flowDay(q, (last && last.blockId) || uid())));
+  toast(`Period extended by ${days.length} ${days.length === 1 ? 'day' : 'days'}`);
+});
+const blockEnd = guarded(async (date) => {
+  if (!requireEdit(() => blockEnd(date))) return;
+  const t = L.today(), E = S.data.entries;
+  const run = L.periodRun(E, date, t);
+  if (!run) return;
+  const later = L.flowEntriesBetween(E, L.addDays(date, 1), run.end);
+  const manual = later.filter((e) => !e.auto && e.date <= t);
+  if (manual.length && !confirm(`Remove the flow you logged on ${manual.length} ${manual.length === 1 ? 'day' : 'days'} after this one?`)) return;
+  const open = L.flowEntriesBetween(E, run.start, date).filter((e) => e.blockOpen).map((e) => ({ ...e, blockOpen: false }));
+  if (later.length) await deleteEntries(later.map((e) => e.id));
+  if (open.length) await saveEntries(open);
+  toast('Period end saved');
+});
+const blockDone = guarded(async () => {
+  if (!requireEdit(() => blockDone())) return;
+  const ob = L.openBlock(S.data.entries, L.today());
+  if (!ob) return;
+  await saveEntries(ob.ids.map((id) => ({ ...S.data.entries[id], blockOpen: false })));
+  toast('Period marked as finished');
+});
+const blockMore = guarded(async () => {
+  if (!requireEdit(() => blockMore())) return;
+  const t = L.today();
+  const ob = L.openBlock(S.data.entries, t);
+  if (!ob) return;
+  const to = ob.run.end < t ? t : L.addDays(t, 1);
+  const days = L.planExtend(S.data.entries, ob.run.end, to, t);
+  const last = L.flowEntriesBetween(S.data.entries, ob.run.end, ob.run.end)[0];
+  if (days.length) await saveEntries(days.map((q) => flowDay(q, (last && last.blockId) || uid())));
+  toast('Day added. You will be asked again on the last day.');
+});
 
 // ---------- PIN handling ----------
 async function onDigit(d) {
@@ -290,8 +369,15 @@ app.addEventListener('click', async (ev) => {
       await saveSettings({ symptoms: [...S.data.settings.symptoms, { id, name, kind: f.newKind || 'scale' }] });
       f.symptomId = id; f.newName = ''; return render();
     }
-    case 'month': ST.vp.calendar.month = v; return render();
-    case 'seldate': ST.vp.calendar.sel = v; return render();
+    case 'seldate': ST.vp.calendar.sel = ST.vp.calendar.sel === v ? null : v; ST.selScroll = true; return render();
+    case 'selclose': ST.vp.calendar.sel = null; return render();
+    case 'caltoday': ST.vp.calendar.sel = null; ST.calJump = true; return render();
+    case 'calkey': ST.vp.calendar.key = !ST.vp.calendar.key; return render();
+    case 'blockstart': return blockStart(v);
+    case 'blockextend': return blockExtend(v);
+    case 'blockend': return blockEnd(v);
+    case 'blockdone': return blockDone();
+    case 'blockmore': return blockMore();
     case 'pmode': ST.vp.patterns.mode = v; return render();
     case 'pn': ST.vp.patterns.n = v; return render();
     case 'range': ST.vp.reports.range = v; return render();
@@ -362,7 +448,8 @@ app.addEventListener('change', async (ev) => {
       const r = { ...S.data.settings.cycleRange }; r[k === 'cmin' ? 'min' : 'max'] = Math.max(15, Math.min(90, Number(t.value) || r[k === 'cmin' ? 'min' : 'max']));
       if (r.min > r.max) return toast('Shortest cannot be longer than longest');
       await saveSettings({ cycleRange: r });
-    } else await saveSettings({ [k]: t.value.trim() });
+    } else if (k === 'reportIntercourse') await saveSettings({ reportIntercourse: t.checked, reportIntercourseAt: Date.now() });
+    else await saveSettings({ [k]: t.type === 'checkbox' ? t.checked : t.value.trim() });
   } else if (t.dataset.a === 'import' && t.files[0]) {
     if (!requireEdit()) return;
     try { const obj = JSON.parse(await t.files[0].text()); if (!obj.entries) throw new Error('bad'); await importData(obj); toast('Backup imported'); }

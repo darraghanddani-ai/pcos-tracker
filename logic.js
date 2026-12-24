@@ -50,6 +50,8 @@ export const emptyData = () => ({
     careTeam: [],
     symptoms: [],
     cycleRange: { min: 28, max: 35 },
+    reportIntercourse: false,
+    reportIntercourseAt: 0,
     updatedAt: 0,
   },
 });
@@ -58,10 +60,11 @@ export const live = (entries) => Object.values(entries).filter((e) => !e.deleted
 
 // ---------- validation of data that comes from Drive or an imported file ----------
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
+const realDate = (d) => ISO.test(d) && toISO(fromISO(d)) === d; // rejects 2026-13-45
 export function validEntry(e, id) {
   return !!e && typeof e === 'object' && !Array.isArray(e) && e.id === id && typeof id === 'string' && id.length > 0 && id.length <= 80 &&
     typeof e.type === 'string' && e.type.length <= 20 &&
-    (ISO.test(e.date) || (e.type === 'history' && e.date === '')) && Number.isFinite(Number(e.updatedAt || 0));
+    (realDate(e.date) || (e.type === 'history' && e.date === '')) && Number.isFinite(Number(e.updatedAt || 0));
 }
 export function sanitizeEntries(obj) {
   const out = {};
@@ -70,6 +73,9 @@ export function sanitizeEntries(obj) {
     if (!validEntry(e, id)) continue;
     const c = { ...e };
     for (const k of ['feels', 'worse', 'extras']) if (c[k] !== undefined && !Array.isArray(c[k])) c[k] = [];
+    for (const k of ['planned', 'blockOpen', 'auto', 'between', 'soaked', 'faint', 'ongoing']) if (c[k] !== undefined) c[k] = c[k] === true;
+    if (c.type === 'flow' && !Object.hasOwn(FLOW_RANK, c.level)) c.level = 'medium';
+    if (c.type === 'intercourse' && !['protected', 'unprotected'].includes(c.protection)) c.protection = '';
     out[id] = c;
   }
   return out;
@@ -82,6 +88,8 @@ export function normSettings(s) {
   const r = o.cycleRange || {};
   const mn = Number(r.min), mx = Number(r.max);
   o.cycleRange = Number.isFinite(mn) && Number.isFinite(mx) && mn >= 15 && mx >= mn && mx <= 90 ? { min: mn, max: mx } : d.cycleRange;
+  o.reportIntercourse = o.reportIntercourse === true;
+  o.reportIntercourseAt = Number(o.reportIntercourseAt) || 0;
   o.updatedAt = Number(o.updatedAt) || 0;
   return o;
 }
@@ -89,11 +97,14 @@ const byDateTime = (a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b
 
 // ---------- cycles ----------
 
-export function periodStarts(entries) {
+// A day planned by a period block that has not arrived yet (planned: true, date after today) is a plan, not a log.
+const isPlan = (e, t) => !!e.planned && e.date > t;
+
+export function periodStarts(entries, t = today()) {
   const days = [
     ...new Set(
       live(entries)
-        .filter((e) => e.type === 'flow' && !e.between && e.level !== 'spotting')
+        .filter((e) => e.type === 'flow' && !e.between && e.level !== 'spotting' && !isPlan(e, t))
         .map((e) => e.date)
     ),
   ].sort();
@@ -122,14 +133,15 @@ export const avgCycleLen = (starts) => {
   return l.length ? l.reduce((a, b) => a + b, 0) / l.length : null;
 };
 
-export function dayMap(entries) {
+export function dayMap(entries, t = today(), showPlans = false) {
   const m = {};
-  const get = (d) => m[d] || (m[d] = { flow: -1, spot: false, pain: null, visit: false, sym: 0, ov: false });
+  const get = (d) => m[d] || (m[d] = { flow: -1, spot: false, plan: false, pain: null, visit: false, sym: 0, ov: false });
   for (const e of live(entries)) {
     const x = get(e.date);
     if (e.type === 'flow') {
       if (e.between || e.level === 'spotting') x.spot = true;
-      else x.flow = Math.max(x.flow, FLOW_RANK[e.level] ?? 1);
+      else if (isPlan(e, t)) { if (showPlans) x.plan = true; }
+      else x.flow = Math.max(x.flow, Object.hasOwn(FLOW_RANK, e.level) ? FLOW_RANK[e.level] : 1);
     } else if (e.type === 'pain') x.pain = Math.max(x.pain ?? 0, Number(e.intensity) || 0);
     else if (e.type === 'visit') x.visit = true;
     else if (e.type === 'symptom') x.sym++;
@@ -148,15 +160,105 @@ export function typicalPeriodLen(entries, starts) {
   return lens.length ? Math.round(lens.reduce((a, b) => a + b, 0) / lens.length) : 5;
 }
 
-function ovulationDateFor(entries, start, end) {
-  const ovs = live(entries)
-    .filter((e) => e.type === 'ovulation' && e.date >= start && e.date <= end)
+// ---------- period blocks ----------
+// A "block" fills in a whole period at once: heavy at the start, lighter towards the end. Days are saved as
+// ordinary flow entries, so predictions, the calendar and reports treat them like any other logged day.
+const isRealFlow = (e) => e.type === 'flow' && !e.between && e.level !== 'spotting';
+
+// The run of consecutive flow days (logged or planned) that includes `date`, or null.
+export function periodRun(entries, date, t = today()) {
+  const dm = dayMap(entries, t, true);
+  const has = (d) => !!dm[d] && (dm[d].flow >= 0 || dm[d].plan);
+  if (!has(date)) return null;
+  let a = date, b = date, guard = 0;
+  while (guard++ < 60 && has(addDays(a, -1))) a = addDays(a, -1);
+  guard = 0;
+  while (guard++ < 60 && has(addDays(b, 1))) b = addDays(b, 1);
+  return { start: a, end: b };
+}
+
+// The nearest run that ended before `date` (which has no flow itself), at most maxGap days earlier.
+export const EXTEND_GAP = 4; // how many days after a period ends it can still be extended
+export function runBefore(entries, date, maxGap = EXTEND_GAP, t = today()) {
+  for (let i = 1; i <= maxGap; i++) {
+    const r = periodRun(entries, addDays(date, -i), t);
+    if (r) return r;
+  }
+  return null;
+}
+
+// How many days a new block covers: her usual period length from the last six finished periods, 5 if none yet.
+export function blockLength(entries, t = today()) {
+  const dm = dayMap(entries, t);
+  const lens = [];
+  for (const s of periodStarts(entries, t)) {
+    let n = 0;
+    while (n < 12 && dm[addDays(s, n)] && dm[addDays(s, n)].flow >= 0) n++;
+    if (n > 0 && addDays(s, n - 1) < addDays(t, -1)) lens.push(n); // skip a period that may still be going on
+  }
+  const recent = lens.slice(-6);
+  if (!recent.length) return 5;
+  return Math.min(10, Math.max(2, Math.round(recent.reduce((a, b) => a + b, 0) / recent.length)));
+}
+
+// Heavy first, then medium, then light. Five days gives heavy, heavy, medium, light, light.
+export function blockLevels(n) {
+  n = Math.max(1, Math.min(14, Math.round(n) || 1));
+  if (n === 1) return ['heavy'];
+  const h = Math.max(1, Math.round(n * 0.4));
+  let m = Math.round(n * 0.2);
+  if (h + m > n - 1) m = Math.max(0, n - 1 - h);
+  return Array.from({ length: n }, (_, i) => (i < h ? 'heavy' : i < h + m ? 'medium' : 'light'));
+}
+
+// Days a new block would add, skipping any day that already has flow logged or planned.
+export function planBlock(entries, start, n = blockLength(entries), t = today()) {
+  const dm = dayMap(entries, t, true);
+  const out = [];
+  blockLevels(n).forEach((level, i) => {
+    const date = addDays(start, i);
+    if (dm[date] && (dm[date].flow >= 0 || dm[date].plan)) return;
+    out.push({ date, level, planned: date > t });
+  });
+  return out;
+}
+
+// Days added when a period runs on: every day after the run up to `toDate`, kept light.
+export function planExtend(entries, runEnd, toDate, t = today()) {
+  const dm = dayMap(entries, t, true);
+  const out = [];
+  for (let d = addDays(runEnd, 1), i = 0; d <= toDate && i < 14; d = addDays(d, 1), i++) {
+    if (dm[d] && (dm[d].flow >= 0 || dm[d].plan)) continue;
+    out.push({ date: d, level: 'light', planned: d > t });
+  }
+  return out;
+}
+
+// Real flow entries between two dates, to remove when a period is ended early.
+export function flowEntriesBetween(entries, from, to) {
+  return live(entries).filter((e) => isRealFlow(e) && e.date >= from && e.date <= to);
+}
+
+// A block that has reached its last day and has not been confirmed yet (the "has it finished?" prompt).
+export function openBlock(entries, t = today()) {
+  const open = live(entries).filter((e) => isRealFlow(e) && e.blockOpen && !isPlan(e, t)).sort((a, b) => b.date.localeCompare(a.date));
+  if (!open.length) return null;
+  const run = periodRun(entries, open[0].date, t);
+  if (!run || run.end > t || run.end < addDays(t, -3)) return null;
+  const ids = flowEntriesBetween(entries, run.start, run.end).filter((e) => e.blockOpen).map((e) => e.id);
+  return { run, ids };
+}
+
+// Only a positive LH test or a temperature rise confirms ovulation. Mucus and other signs are kept as notes.
+const CONFIRMING = ['lh', 'temp'];
+function ovulationDateFor(entries, start, end, pool) {
+  const ovs = (pool || live(entries).filter((e) => e.type === 'ovulation' && CONFIRMING.includes(e.kind)))
+    .filter((e) => e.date >= start && e.date <= end)
     .sort(byDateTime);
   if (!ovs.length) return null;
   const e = ovs[0];
-  if (e.kind === 'lh') return addDays(e.date, 1); // ovulation usually follows a positive LH test
-  if (e.kind === 'temp') return addDays(e.date, -1); // temperature rise comes after ovulation
-  return e.date;
+  const d = e.kind === 'lh' ? addDays(e.date, 1) : addDays(e.date, -1); // ovulation follows a positive LH test and precedes the temperature rise
+  return d < start ? start : d;
 }
 
 export function predict(data, t = today()) {
@@ -181,7 +283,7 @@ export function predict(data, t = today()) {
     ovulation = {
       confirmed: false,
       date: null,
-      window: [addDays(last, Math.max(8, min - 16)), addDays(last, max - 12)],
+      window: (() => { const a = addDays(last, Math.max(8, min - 16)), b = addDays(last, max - 12); return [a, b < a ? a : b]; })(),
     };
     nextStart = [addDays(last, min), addDays(last, max)];
   }
@@ -193,23 +295,39 @@ export function predict(data, t = today()) {
   };
 }
 
-// Days the calendar marks as ovulation. 'ovc' = confirmed from a logged LH test, temperature or sign.
-// 'ov' = estimate. Finished cycles are estimated backwards from the next period (ovulation usually
-// comes 12 to 16 days before it), the current cycle uses the forward estimate from predict().
-export function ovulationMarks(data, t = today()) {
+// What the calendar marks for fertility. Each day maps to one of:
+//   peakc  confirmed ovulation day (from a logged LH test, temperature rise or sign)
+//   fertc  fertile days around a confirmed ovulation (5 before, 1 after)
+//   peak   estimated most likely ovulation day
+//   fert   estimated fertile window
+// Finished cycles are estimated backwards from the next period (ovulation usually comes about 14 days before it),
+// the current cycle uses the forward estimate from predict(). These are estimates, not a way to avoid pregnancy.
+const FERT_RANK = { fert: 1, fertc: 2, peak: 3, peakc: 4 };
+const midDay = (a, b) => addDays(a, Math.floor(diffDays(b, a) / 2));
+export function fertileMarks(data, t = today()) {
   const entries = data.entries, marks = {};
-  const mark = (a, b, kind) => { for (let d = a; d <= b; d = addDays(d, 1)) if (marks[d] !== 'ovc') marks[d] = kind; };
+  const put = (a, b, kind) => {
+    for (let d = a; d <= b; d = addDays(d, 1)) if (!marks[d] || FERT_RANK[kind] > FERT_RANK[marks[d]]) marks[d] = kind;
+  };
   const pred = predict(data, t);
+  const pool = live(entries).filter((e) => e.type === 'ovulation' && CONFIRMING.includes(e.kind));
   for (const c of cycleList(entries, t)) {
-    const conf = ovulationDateFor(entries, c.start, c.current ? addDays(c.start, 70) : c.end);
-    if (conf) { mark(conf, conf, 'ovc'); continue; }
+    const conf = ovulationDateFor(entries, c.start, c.current ? addDays(c.start, 70) : c.end, pool);
+    if (conf) { put(addDays(conf, -5), addDays(conf, 1), 'fertc'); put(conf, conf, 'peakc'); continue; }
     if (c.current) {
-      if (pred.lastStart === c.start && pred.ovulation) mark(pred.ovulation.window[0], pred.ovulation.window[1], 'ov');
+      if (pred.lastStart === c.start && pred.ovulation) {
+        const [a, b] = pred.ovulation.window;
+        if (a <= b) { const pk = midDay(a, b); put(a, b, 'fert'); put(pk, pk, 'peak'); }
+      }
       continue;
     }
-    const lo = addDays(c.next, -16), early = addDays(c.start, 7);
-    const from = lo < early ? early : lo, to = addDays(c.next, -12);
-    if (from <= to) mark(from, to, 'ov');
+    const early = addDays(c.start, 6);
+    let a = addDays(c.next, -19);
+    if (a < early) a = early;
+    const b = addDays(c.next, -13);
+    let pk = addDays(c.next, -14);
+    if (pk < a) pk = a;
+    if (a <= b) { put(a, b, 'fert'); put(pk, pk, 'peak'); }
   }
   return marks;
 }
@@ -376,6 +494,13 @@ export function merge(local, remote) {
   const lu = (local.settings && local.settings.updatedAt) || 0;
   if (ru > lu) { out.settings = remote.settings; changedLocal = true; }
   else if (lu > ru) changedRemote = true;
+  // The "include intercourse in reports" switch has its own timestamp, so an old copy of the settings
+  // on a phone that was offline cannot switch it back on after it was turned off elsewhere.
+  if (remote.settings) {
+    const rt = remote.settings.reportIntercourseAt || 0, lt = (local.settings && local.settings.reportIntercourseAt) || 0;
+    if (rt > lt && out.settings.reportIntercourseAt !== rt) { out.settings = { ...out.settings, reportIntercourse: remote.settings.reportIntercourse, reportIntercourseAt: rt }; changedLocal = true; }
+    else if (lt > rt && (remote.settings.reportIntercourseAt || 0) !== lt) { out.settings = { ...out.settings, reportIntercourse: local.settings.reportIntercourse, reportIntercourseAt: lt }; changedRemote = true; }
+  }
   return { data: out, changedLocal, changedRemote };
 }
 
@@ -388,13 +513,14 @@ const csvCell = (v) => {
 export function toCSV(data) {
   const sym = Object.fromEntries((data.settings.symptoms || []).map((s) => [s.id, s.name]));
   const cols = ['date', 'time', 'type', 'summary', 'intensity', 'side', 'area', 'feels', 'worse', 'extras',
-    'level', 'clots', 'color', 'products', 'soaked', 'faint', 'between', 'notes', 'by'];
-  const rows = live(data.entries).sort(byDateTime).map((e) => {
+    'level', 'clots', 'color', 'products', 'soaked', 'faint', 'between', 'protection', 'notes', 'by'];
+  const rows = live(data.entries).filter((e) => (e.type !== 'intercourse' || data.settings.reportIntercourse) && !isPlan(e, today())).sort(byDateTime).map((e) => {
     const summary =
       e.type === 'symptom' ? `${sym[e.symptomId] || 'Symptom'}: ${e.value}` :
       e.type === 'med' ? `${e.name} ${e.dose || ''}` :
       e.type === 'visit' ? `${e.kind || 'Visit'} ${e.place || ''}` :
       e.type === 'history' ? e.title : e.type === 'ovulation' ? `Ovulation sign: ${e.kind}` :
+      e.type === 'intercourse' ? `Intercourse (${e.protection || 'not stated'})` :
       e.text || '';
     return cols.map((c) => csvCell(c === 'summary' ? summary : e[c]));
   });

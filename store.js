@@ -111,6 +111,25 @@ export function saveEntry(e) {
   S.data.entries[id] = { ...prev, ...e, id, createdAt: (prev && prev.createdAt) || now, updatedAt: Math.max(now, ((prev && prev.updatedAt) || 0) + 1), deleted: false, by: (prev && prev.by) || who() };
   return commit();
 }
+// Save several entries with a single write (used when a whole period block is added).
+export function saveEntries(list) {
+  const now = Date.now();
+  list.forEach((e, i) => {
+    const id = e.id || uid();
+    const prev = S.data.entries[id];
+    S.data.entries[id] = { ...prev, ...e, id, createdAt: (prev && prev.createdAt) || now, updatedAt: Math.max(now + i, ((prev && prev.updatedAt) || 0) + 1), deleted: false, by: (prev && prev.by) || who() };
+  });
+  return commit();
+}
+export function deleteEntries(ids) {
+  const now = Date.now();
+  ids.forEach((id, i) => {
+    const p = S.data.entries[id];
+    if (!p) return;
+    S.data.entries[id] = { id, type: p.type, date: p.date, createdAt: p.createdAt, updatedAt: Math.max(now + i, (p.updatedAt || 0) + 1), deleted: true };
+  });
+  return commit();
+}
 export function deleteEntry(id) {
   const p = S.data.entries[id];
   if (!p) return Promise.resolve();
